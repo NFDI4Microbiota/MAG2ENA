@@ -697,7 +697,7 @@ def build_and_submit(
     )
     success_log = output / "success.txt"
     error_log = output / "error.txt"
-    batch_size = 250
+    batch_size = 1_000
     manifest_zip_path = output / "manifests.zip"
 
     with ZipFile(manifest_zip_path, "w", ZIP_DEFLATED) as manifest_zip:
