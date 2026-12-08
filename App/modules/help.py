@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import streamlit as st
+from utils.assembly import WEBIN_CLI_VERSION
 from utils.css_injection import inject_css
 
 
@@ -73,13 +74,13 @@ def usage_guide():
 
     st.markdown("### Guided submission workflow")
     st.markdown(
-        """
+        f"""
         1. **Load metadata.** Try the bundled two-MAG example, download the ERC000047-shaped template, or upload an existing TSV.
         2. **Reuse parent evidence.** ENA autofill retrieves collection date, coordinates, country, isolation source, metagenomic source, and environmental context without overwriting populated cells.
         3. **Connect bioinformatics outputs.** Import CheckM/CheckM2 quality reports and GTDB-Tk summaries instead of copying results manually.
         4. **Resolve identifiers.** Search ENA taxonomy and review field-aware ENVO proposals for the three environmental context fields.
         5. **Run preflight.** Fix checklist, format, vocabulary, taxonomy, and FASTA problems before transmission.
-        6. **Submit asynchronously.** Register metadata through ENA Webin REST and deposit assemblies through the bundled Webin-CLI 9.0.3.
+        6. **Submit asynchronously.** Register metadata through ENA Webin REST and deposit assemblies through the bundled Webin-CLI {WEBIN_CLI_VERSION}.
         7. **Retrieve and audit.** Open the Job ID to download accessions, receipts, XML, manifests, logs, and final provenance.
         """
     )

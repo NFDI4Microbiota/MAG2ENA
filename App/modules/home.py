@@ -1,6 +1,7 @@
 # modules/home.py
 import base64
 import streamlit as st
+from utils.assembly import WEBIN_CLI_VERSION
 from utils.css_injection import inject_css
 
 
@@ -18,7 +19,7 @@ def runUI():
             <img src="data:image/png;base64,{logo_b64}" alt="MAG2ENA logo" width="420">
             <p class="hero-sub">From fragmented bioinformatics outputs to reviewed, traceable ENA records</p>
             <span class="badge">Genomic Standards Consortium package for MAGs (MIMAGS) supported</span>
-            <span class="badge">ENA Webin-CLI 9.0.3</span>
+            <span class="badge">ENA Webin-CLI {WEBIN_CLI_VERSION}</span>
           </section>
         </div>
         """,

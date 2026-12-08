@@ -248,7 +248,6 @@ def index_metadata(cache, release, source):
         if not required.issubset(reader.fieldnames or []):
             raise ValueError('Not an official GTDB metadata table: {}'.format(source))
         cache.db.execute('DELETE FROM gtdb WHERE release=? AND source=?', (release, source))
-        cache.db.commit()
         for row in reader:
             if None in row or None in row.values():
                 raise ValueError('Malformed GTDB metadata row in {}'.format(source))
@@ -261,7 +260,6 @@ def index_metadata(cache, release, source):
             count += 1
             if len(chunk) == 2000:
                 cache.db.executemany('INSERT OR REPLACE INTO gtdb VALUES (?,?,?,?,?,?,?,?,?,?)', chunk)
-                cache.db.commit()
                 chunk = []
             if count % 100000 == 0:
                 print('  Indexed {} genomes'.format(count), flush=True)
@@ -272,6 +270,9 @@ def index_metadata(cache, release, source):
                          (release, source, digest_value, count, utc()))
         cache.db.commit()
         print('  Complete: {} genomes; SHA256 {}'.format(count, digest_value), flush=True)
+    except BaseException:
+        cache.db.rollback()
+        raise
     finally:
         text.close()
         raw.close()

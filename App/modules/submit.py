@@ -22,6 +22,7 @@ from utils.ena_metadata import fetch_ena_sample_metadata
 from utils.geography import render_geographic_overview
 from utils.assembly import (
     ENA_SINGLE_CONTIG_HELP,
+    WEBIN_JAR,
     chromosome_list_text,
     inspect_fasta_collection,
     require_single_contig_confirmation,
@@ -61,7 +62,6 @@ _APP_DIR = _HERE.parent
 _PROJECT_DIR = _APP_DIR.parent
 
 CHECKLIST_XML = str(_PROJECT_DIR / "checklists" / "ERC000047.xml")
-WEBIN_JAR = str(_APP_DIR / "webin-cli-11.0.0.jar")
 SUBMISSIONS_DIR = _APP_DIR / "jobs"
 EXAMPLES_DIR = _PROJECT_DIR / "examples"
 MAG2ENA_VERSION = "1.0.7"

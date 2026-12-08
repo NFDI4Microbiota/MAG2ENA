@@ -25,6 +25,8 @@ import requests
 from tqdm import tqdm
 
 from App.utils.assembly import (
+    WEBIN_CLI_VERSION,
+    WEBIN_JAR,
     ENA_SINGLE_CONTIG_HELP,
     chromosome_list_text,
     inspect_fasta_collection,
@@ -57,7 +59,6 @@ from App.utils.taxonomy_resolution import (
 VERSION = "1.0.7"
 PROJECT_DIR = Path(__file__).resolve().parent
 CHECKLIST_XML = PROJECT_DIR / "checklists" / "ERC000047.xml"
-WEBIN_JAR = PROJECT_DIR / "App" / "webin-cli-11.0.0.jar"
 WEBIN_USER_ENV = "MAG2ENA_WEBIN_USER"
 WEBIN_PASSWORD_ENV = "MAG2ENA_WEBIN_PASSWORD"
 ENVIRONMENT_DECISIONS = {"accept", "accepted", "approve", "approved", "yes", "true", "1"}
@@ -248,10 +249,13 @@ def _validate_taxonomy_arguments(args: argparse.Namespace) -> None:
         for path in [*inputs, args.taxonomy_cache]
     }
     if args.environment_review_out:
-        protected.add(args.environment_review_out.resolve())
+        environment_output = args.environment_review_out.resolve()
+        # A reviewed decisions file can be reused in place. The writer skips it.
+        if not args.environment_decisions or environment_output != args.environment_decisions.resolve():
+            outputs.append(environment_output)
     if len(outputs) != len(set(outputs)) or any(path in protected for path in outputs):
         raise ValueError(
-            "Prepared metadata, taxonomy report and unresolved review must differ "
+            "Prepared metadata and taxonomy and environmental reports must differ "
             "from each other and all inputs/cache."
         )
 
@@ -853,7 +857,7 @@ def build_and_submit(
         "metadata_errors": metadata_errors,
         "complete": submitted == len(df) and errors == 0 and metadata_errors == 0,
         "project_accession": project_accession,
-        "webin_cli": "11.0.0",
+        "webin_cli": WEBIN_CLI_VERSION,
         "portal": submission["portal"],
     }
     (output / "result.json").write_text(

@@ -2,6 +2,10 @@ import gzip
 from pathlib import Path
 
 
+WEBIN_CLI_VERSION = "11.0.0"
+WEBIN_JAR = Path(__file__).resolve().parents[1] / f"webin-cli-{WEBIN_CLI_VERSION}.jar"
+
+
 ENA_SINGLE_CONTIG_HELP = (
     "ENA accepts a one-sequence MAG as a chromosome assembly only when the "
     "sequence represents a fully assembled chromosome. Incomplete one-sequence "

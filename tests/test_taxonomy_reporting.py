@@ -105,6 +105,29 @@ class TaxonomyReportingTests(unittest.TestCase):
         resolver.assert_not_called()
         self.assertEqual(metadata.read_bytes(), original)
 
+    def test_environment_review_cannot_overwrite_metadata_or_cache(self):
+        metadata = self.root / 'input.tsv'
+        cache = self.root / 'cache.sqlite'
+        for path in (metadata, cache):
+            path.write_bytes(b'preserve this file')
+        for target in (metadata, cache):
+            with self.subTest(target=target), patch.object(mag2ena, 'prepare_metadata') as prepare, redirect_stdout(io.StringIO()):
+                status = mag2ena.main([
+                    '--metadata', str(metadata), '--resolve-taxonomy', '--taxonomy-cache', str(cache),
+                    '--environment-review-out', str(target), '--prepare-only',
+                ])
+                self.assertEqual(status, 2)
+                prepare.assert_not_called()
+                self.assertEqual(target.read_bytes(), b'preserve this file')
+
+    def test_existing_decisions_can_double_as_review_output(self):
+        decisions = self.root / 'review.tsv'
+        args = mag2ena.build_parser().parse_args([
+            '--metadata', str(self.root / 'input.tsv'), '--environment-decisions', str(decisions),
+            '--environment-review-out', str(decisions), '--prepare-only',
+        ])
+        mag2ena._validate_taxonomy_arguments(args)
+
     def test_cli_rejects_prepared_review_collision_before_lookup(self):
         metadata = self.root / 'input.tsv'
         metadata.write_text('sample_name\torganism\ttax_id\none\tCutibacterium acnes\t1747\n')

@@ -388,6 +388,23 @@ class TaxonomyResolutionTests(unittest.TestCase):
         finally:
             cache.db.close()
 
+    def test_malformed_metadata_rolls_back_indexed_chunks_and_can_be_retried(self):
+        metadata = self.metadata()
+        original = metadata.read_text()
+        header, row = original.splitlines()
+        metadata.write_text(header + '\n' + (row + '\n') * 2000 + 'incomplete\n')
+        cache = taxonomy.TaxonomyCache(self.cache)
+        try:
+            with self.assertRaisesRegex(ValueError, 'Malformed'):
+                taxonomy.index_metadata(cache, '214.1', metadata)
+            self.assertEqual(cache.db.execute('SELECT COUNT(*) FROM gtdb').fetchone(), (0,))
+            self.assertEqual(cache.db.execute('SELECT COUNT(*) FROM sources').fetchone(), (0,))
+            metadata.write_text(original)
+            taxonomy.index_metadata(cache, '214.1', metadata)
+            self.assertEqual(cache.source_for('214.1', REFERENCE)['species'], 'Escherichia coli_A')
+        finally:
+            cache.db.close()
+
     def test_offline_http_cache_checks_its_digest(self):
         cache = taxonomy.TaxonomyCache(self.cache, offline=True)
         try:

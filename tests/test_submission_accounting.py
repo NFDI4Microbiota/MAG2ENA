@@ -168,18 +168,18 @@ class SubmissionAccountingTests(unittest.TestCase):
         self.assertEqual(java, 1)
         self.assertIn('No matching FASTA', errors)
 
-    def test_251_mags_use_two_batches_with_complete_accounting(self):
-        frame = self.frame(251)
+    def test_1001_mags_use_two_batches_with_complete_accounting(self):
+        frame = self.frame(1001)
         aliases = frame.get_column('sample_name').to_list()
         result, _, java, posts, batches = self.run_submission(
-            frame, [receipt(aliases[:250]), receipt(aliases[250:])])
-        self.assertEqual([len(batch) for batch in batches], [250, 1])
-        self.assertEqual(result['submitted'], 251)
+            frame, [receipt(aliases[:1000]), receipt(aliases[1000:])])
+        self.assertEqual([len(batch) for batch in batches], [1000, 1])
+        self.assertEqual(result['submitted'], 1001)
         self.assertTrue(result['complete'])
-        self.assertEqual(java, 251)
+        self.assertEqual(java, 1001)
         self.assertEqual(posts, 2)
-        self.assertTrue((self.root / 'results/submit_250.xml').is_file())
-        self.assertTrue((self.root / 'results/webin_log_250.xml').is_file())
+        self.assertTrue((self.root / 'results/submit_1000.xml').is_file())
+        self.assertTrue((self.root / 'results/webin_log_1000.xml').is_file())
 
     def test_main_returns_failure_when_metadata_errors_remain(self):
         frame = self.frame()
