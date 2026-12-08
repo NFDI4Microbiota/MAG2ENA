@@ -61,7 +61,7 @@ class SubmissionAccountingTests(unittest.TestCase):
              patch.object(mag2ena, '_deduplicate_fasta_headers', side_effect=lambda path: (path, False)), \
              patch.object(mag2ena.subprocess, 'run',
                           side_effect=java_results,
-                          return_value=subprocess.CompletedProcess([], 0, 'Submitted successfully.', '')) as java, \
+                          return_value=subprocess.CompletedProcess([], 0, 'The following analysis accession was assigned to the submission: ERZ12345', '')) as java, \
              redirect_stdout(io.StringIO()):
             result = mag2ena.build_and_submit(frame, {
                 'study_accession': 'PRJEB1', 'ena_user': 'example_user',
@@ -110,7 +110,7 @@ class SubmissionAccountingTests(unittest.TestCase):
         self.assertIn('unsuccessful', errors)
 
     def test_existing_alias_accession_can_be_reused(self):
-        message = 'The sample already exists, alias: "mag_1", accession: "ERS_previous"'
+        message = 'The sample already exists, alias: "mag_1", accession: "ERS123"'
         result, _, java, _, _ = self.run_submission(
             self.frame(), [receipt(['mag_0'], [message], success=False)])
         self.assertEqual(result['submitted'], 2)
@@ -150,7 +150,7 @@ class SubmissionAccountingTests(unittest.TestCase):
     def test_assembly_failure_counts_once(self):
         frame = self.frame()
         result, _, java, _, _ = self.run_submission(frame, [receipt(frame['sample_name'])], java_results=[
-            subprocess.CompletedProcess([], 0, 'Submitted successfully.', ''),
+            subprocess.CompletedProcess([], 0, 'The following analysis accession was assigned to the submission: ERZ12345', ''),
             subprocess.CompletedProcess([], 1, '', 'Assembly rejected'),
         ])
         self.assertEqual(result['submitted'], 1)

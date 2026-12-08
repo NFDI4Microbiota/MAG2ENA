@@ -506,9 +506,9 @@ Tab-separated file. One row per MAG.
 | `sample derived from` | Source sample accession (e.g. `ERS123456`) |
 | `project name` | Free text |
 
-Any additional columns are submitted as ENA `SAMPLE_ATTRIBUTE` entries without modification.
+Both Home and the CLI accept additional TSV columns. Home displays them after the checklist fields in their original order. You can also select **Add column** in the Home metadata table’s toolbar, enter a name such as `host`, and select **Add to table**. Enter a value per MAG, or use **Metadata assistance → Fill column** to apply a shared value such as `Homo sapiens`. Each nonblank value is submitted as a `SAMPLE_ATTRIBUTE` using the column header as its tag. Blank values are omitted for that MAG. MAG2ENA sets `ENA-CHECKLIST` to `ERC000047`.
 
-A template TSV is available from the submission workflow on Home or at `template.tsv`.
+Download the template TSV from Home or use `template.tsv`. Both contain the required submission fields and one optional column, `host`. An asterisk in a header (for example, `sample_name *`) marks a field required for every MAG. You can leave the asterisks in place. Home and the CLI remove these markers on import and also accept headers without them.
 
 The environmental resolver groups rows with the same parent sample and evidence, so one reviewed decision can be applied to many MAGs. It also reads explicit ENVO identifiers from parent-sample titles and descriptions, but reuses a term only when its label or surrounding language identifies the appropriate MIxS role (biome, local context, or environmental material). Semantic-role checks lower the confidence of material, spatial-feature, and process terms proposed for the wrong field. It never changes metadata during candidate generation. Users explicitly accept proposals before application and can inspect alternatives. In the web app, applications can be undone during the session and proposals, evidence, alternatives, confidence, ontology version, and curator decisions are recorded in the unified provenance ledger. The CLI instead exposes proposals and decisions through its four-column review TSV.
 

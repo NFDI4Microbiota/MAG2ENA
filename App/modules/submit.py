@@ -10,16 +10,17 @@ from pathlib import Path
 import subprocess
 import os
 import requests
-import time
 import json
 from datetime import datetime, date, timedelta
 from urllib.parse import quote
 from rq import get_current_job
+from utils.submission_receipt import assembly_submitted, poll_receipt, sample_accessions
 from utils.tasks import enqueue_task, manager, scrub_job_credentials
 from utils.db import TaskResultManager, TaskStatus
 from utils.encryption import encrypt_job_folder
 from utils.ena_metadata import fetch_ena_sample_metadata
 from utils.geography import render_geographic_overview
+from utils.metadata_assistance import read_metadata_tsv, unmark_required_header
 from utils.assembly import (
     ENA_SINGLE_CONTIG_HELP,
     WEBIN_JAR,
@@ -47,11 +48,8 @@ from utils.provenance import (
     sha256_path,
     write_provenance_files,
 )
-from utils.taxonomy import (
-    fetch_ena_taxon,
-    mag_taxon_validation_error,
-    validate_mag_taxonomy_records,
-)
+from utils.taxonomy import fetch_ena_taxon, fill_missing_tax_ids
+from utils.taxonomy_resolution import validate_submission_taxonomy_records
 
 # =========================================================
 # CONFIG
@@ -64,6 +62,7 @@ _PROJECT_DIR = _APP_DIR.parent
 CHECKLIST_XML = str(_PROJECT_DIR / "checklists" / "ERC000047.xml")
 SUBMISSIONS_DIR = _APP_DIR / "jobs"
 EXAMPLES_DIR = _PROJECT_DIR / "examples"
+BASELINE_DIR = EXAMPLES_DIR / "ena_baseline"
 MAG2ENA_VERSION = "1.0.7"
 
 # =========================================================
@@ -275,6 +274,8 @@ def load_fields_from_xml(xml_path: str, *, include_assembly_fields: bool = True)
             fields[label] = _field(label, description, mandatory, "free")
 
     if include_assembly_fields:
+        # Webin requires PROGRAM for assembly submission, even though the sample checklist recommends it.
+        fields["assembly software"]["mandatory"] = True
         fields["genome coverage"] = _field(
             "genome coverage", "Estimated sequencing depth", True, "regex",
             regex=re.compile(r"^(?:0?\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(?:\.[0-9]+)?)$"),
@@ -334,16 +335,18 @@ def validate_dataframe(df: pd.DataFrame, field_defs: dict) -> pd.DataFrame:
                         "expected": ", ".join(field["enum"])
                     })
 
-            if col == "tax_id" and value_str:
-                taxon = _fetch_ena_taxon(value_str)
-                expected = mag_taxon_validation_error(value_str, taxon)
-                if expected:
-                    errors.append({
-                        "row": idx + 1,
-                        "field": col,
-                        "value": value_str,
-                        "expected": expected,
-                    })
+    if {"organism", "tax_id"}.issubset(df.columns):
+        populated = df[["organism", "tax_id"]].astype("string").fillna("").apply(
+            lambda col: col.str.strip().ne("")
+        )
+        pairs = df.loc[populated.all(axis=1)]
+        for issue in validate_submission_taxonomy_records(pairs.to_dict("records"), fetcher=_fetch_ena_taxon):
+            index = pairs.index[issue["row"] - 1]
+            field = "organism" if issue["expected"].startswith("ORGANISM_TAX_ID_MISMATCH") else "tax_id"
+            errors.append({
+                "row": index + 1, "field": field, "value": df.at[index, field],
+                "expected": issue["expected"],
+            })
 
     return pd.DataFrame(errors)
 
@@ -392,12 +395,12 @@ def initialize_empty_dataframe(field_defs):
     )
 
 def load_tsv_into_schema(tsv_file, field_defs):
-
-    schema_cols = list(field_defs.keys())
-
-    df = pd.read_csv(tsv_file, sep="\t", dtype="string")
-
-    return df.reindex(columns=schema_cols).astype("string")
+    """Keep checklist fields first, followed by user-supplied sample attributes."""
+    df = read_metadata_tsv(tsv_file, field_defs)
+    if "_index" in df.columns:
+        raise ValueError("Rename the '_index' column. Streamlit reserves it for the row index.")
+    extra = [name for name in df.columns if name not in field_defs and name != "ENA-CHECKLIST"]
+    return df.reindex(columns=[*field_defs, *extra]).astype("string")
 
 # =========================================================
 # FASTA
@@ -520,6 +523,8 @@ def _submission_task_impl(
     fasta_map_str,
     email=None,
     provenance_events=None,
+    *,
+    job_id=None,
 ):
     """
     RQ worker function. All arguments must be JSON-serializable.
@@ -527,7 +532,7 @@ def _submission_task_impl(
     fasta_map_str: {sample_name: absolute_path_str}
     """
     job = get_current_job()
-    job_id = job.id if job else datetime.now().strftime("%Y%m%d_%H%M%S")
+    job_id = job_id or (job.id if job else datetime.now().strftime("%Y%m%d_%H%M%S"))
 
     # RQ must carry credentials while the job is waiting, but the worker already
     # has its local arguments now. Remove credentials from the persisted job data
@@ -553,10 +558,13 @@ def _submission_task_impl(
         details={"job_id": job_id},
     )
 
-    df = pl.DataFrame(df_records)
-    taxonomy_errors = validate_mag_taxonomy_records(
+    aliases = [str(row.get("sample_name") or "") for row in df_records]
+    if not aliases or any(not alias.strip() for alias in aliases) or len(set(aliases)) != len(aliases):
+        raise ValueError("Submission requires nonempty, unique sample names.")
+    df = pl.DataFrame(df_records, infer_schema_length=None)
+    taxonomy_errors = validate_submission_taxonomy_records(
         df_records,
-        fetcher=_fetch_ena_taxon,
+        fetcher=fetch_ena_taxon,
     )
     if taxonomy_errors:
         _job_provenance_event(
@@ -832,7 +840,8 @@ def _submission_task_impl(
         url,
         headers=headers,
         files=files,
-        auth=auth
+        auth=auth,
+        timeout=60,
     )
 
     response.raise_for_status()
@@ -841,52 +850,25 @@ def _submission_task_impl(
 
     poll_url = response_json["_links"]["poll"]["href"]
 
-    response = requests.get(poll_url, auth=auth)
-
-    while response.status_code != 200:
-        time.sleep(5)
-        response = requests.get(poll_url, auth=auth)
-
-    xml_text = _redact_credentials(response.text, *auth)
+    receipt_text = poll_receipt(poll_url, auth)
+    xml_text = _redact_credentials(receipt_text, *auth)
 
     xml_log = log_dir / "webin_log.xml"
 
     with open(xml_log, "w", encoding="utf-8") as f:
         f.write(xml_text)
 
-    root = ET.fromstring(xml_text)
-
-    alias_to_accession = {}
-
-    for sample in root.findall(".//SAMPLE"):
-
-        accession = sample.get("accession")
-
-        if accession:
-            alias_to_accession[
-                sample.get("alias")
-            ] = accession
-
-    error_regex = re.compile(
-        r'alias: "(.+?)".*accession: "(.+?)"'
-    )
-
-    for err in root.findall(".//ERROR"):
-
-        error_msg = err.text
-
-        match = error_regex.search(error_msg)
-
-        if match:
-
-            alias, accession = match.groups()
-
-            alias_to_accession[alias] = accession
-
+    root = ET.fromstring(receipt_text)
+    alias_to_accession, receipt_errors = sample_accessions(root, aliases)
     if not project_accession:
-
-        for project in root.findall(".//PROJECT"):
-            project_accession = project.get("accession")
+        project = root.find(".//PROJECT")
+        project_accession = project.get("accession") if project is not None else None
+        if not project_accession:
+            receipt_errors.append("ENA did not return a study accession.")
+    if receipt_errors:
+        with (log_dir / "error.txt").open("a", encoding="utf-8") as handle:
+            for message in receipt_errors:
+                handle.write(f"METADATA ERROR: {_redact_credentials(message, *auth)}\n")
 
     receipt_success = str(root.get("success", "")).lower() == "true"
     submission_accessions = [
@@ -917,9 +899,16 @@ def _submission_task_impl(
 
     manifests = {}
 
-    for alias, sample_accession in alias_to_accession.items():
-
-        if sample_accession is None:
+    for alias in aliases:
+        sample_accession = alias_to_accession.get(alias)
+        skip_reason = None
+        if not project_accession:
+            skip_reason = "No study accession returned."
+        elif not sample_accession:
+            skip_reason = "No unambiguous sample accession returned."
+        elif alias not in fasta_map:
+            skip_reason = "No matching FASTA supplied."
+        if skip_reason:
             samples_error += 1
             _job_provenance_event(
                 provenance_ledger,
@@ -929,7 +918,7 @@ def _submission_task_impl(
                 entity_type="assembly",
                 sample_name=alias,
                 source="ENA metadata receipt",
-                after="no sample accession",
+                after=skip_reason,
                 method="MAG2ENA submission worker",
                 method_version=MAG2ENA_VERSION,
                 decision="skipped",
@@ -937,7 +926,7 @@ def _submission_task_impl(
             with open(log_dir / "error.txt", "a") as f:
                 f.write(
                     f"SAMPLE : {alias}\n"
-                    "No sample accession returned — FASTA not submitted.\n"
+                    f"{skip_reason} FASTA not submitted.\n"
                 )
             continue
 
@@ -1099,9 +1088,9 @@ FASTA   {fasta_path}"""
             finally:
                 webin_env.pop(password_env_name, None)
 
-            safe_stdout = _redact_credentials(result.stdout, *auth)
-
-            success = "successfully" in safe_stdout.lower()
+            output = "\n".join(filter(None, (result.stdout, result.stderr)))
+            safe_output = _redact_credentials(output, *auth)
+            success = assembly_submitted(result)
 
             logfile = (
                 log_dir / "success.txt"
@@ -1112,7 +1101,7 @@ FASTA   {fasta_path}"""
             with open(logfile, "a") as f:
                 f.write(
                     f"SAMPLE : {alias}\n"
-                    f"{safe_stdout}\n"
+                    f"Webin-CLI exit code: {result.returncode}\n{safe_output}\n"
                 )
 
             if success:
@@ -1181,7 +1170,11 @@ FASTA   {fasta_path}"""
         except Exception:
             pass
 
+    complete = samples_submitted == len(aliases) and not receipt_errors
     task_result = {
+        "expected": len(aliases),
+        "metadata_errors": len(receipt_errors),
+        "complete": complete,
         "submitted": samples_submitted,
         "errors": samples_error,
     }
@@ -1200,7 +1193,7 @@ FASTA   {fasta_path}"""
         after="completed",
         method="MAG2ENA RQ worker",
         method_version=MAG2ENA_VERSION,
-        decision="completed with errors" if samples_error else "completed",
+        decision="completed" if complete else "completed with errors",
         details={
             "job_id": job_id,
             "submitted": samples_submitted,
@@ -1226,13 +1219,20 @@ def submission_task(
     scrub_job_credentials(job)
 
     try:
-        return _submission_task_impl(
+        result = _submission_task_impl(
             df_records,
             submission,
             fasta_map_str,
             email=email,
             provenance_events=provenance_events,
+            job_id=job_id,
         )
+        if not result["complete"]:
+            raise RuntimeError(
+                f"ENA confirmed {result['submitted']} of {result['expected']} assemblies. "
+                f"Unresolved metadata errors: {result['metadata_errors']}. See job artifacts."
+            )
+        return result
     except Exception as exc:
         # Keep the latest worker ledger and add a terminal failure event without
         # recording credentials or submission payloads.
@@ -1253,6 +1253,17 @@ def submission_task(
             submission.get("ena_user"),
             submission.get("ena_password"),
         )
+        if not (log_dir / "result.json").exists():
+            submitted = sum(
+                event.get("action") == "assembly_submitted" and event.get("decision") == "accepted"
+                for event in ledger[len(provenance_events or []):]
+            )
+            (log_dir / "result.json").write_text(json.dumps({
+                "expected": len(df_records), "submitted": submitted,
+                "errors": len(df_records) - submitted, "complete": False,
+            }), encoding="utf-8")
+            with (log_dir / "error.txt").open("a", encoding="utf-8") as handle:
+                handle.write(f"Submission stopped: {safe_error}\n")
         try:
             _job_provenance_event(
                 ledger,
@@ -1533,7 +1544,7 @@ def runUI():
         "This page walks you through submitting Metagenome-Assembled Genomes (MAGs) to ENA. "
         "Fill in your metadata, upload one `.fasta.gz` file per MAG, enter your ENA Webin "
         "credentials, and submit — all XML and Webin-CLI manifests are generated automatically. "
-        "**Limit: 1,000 MAGs per web job.** For larger collections, use the included MAG2ENA "
+        "**Web job limits: 1,000 MAGs and 10 hours of processing time.** For larger collections, use the included MAG2ENA "
         "CLI, which batches metadata registration automatically and submits assemblies "
         "serially.",
         icon="ℹ️",
@@ -1542,38 +1553,47 @@ def runUI():
     # ── Step 1: Metadata ──────────────────────────────────────────────────────
     st.subheader("Step 1 — Metadata")
 
+    with st.expander("Download ENA test tables"):
+        st.caption("The baseline uses archived taxonomy. The practice TSV contains one missing tax ID and one mismatched ID.")
+        for label, source, filename in [
+            ("Download baseline TSV", "metadata.tsv", "ena-mag-baseline.tsv"),
+            ("Download taxonomy practice TSV", "taxonomy-practice.tsv", "ena-mag-taxonomy-practice.tsv"),
+        ]:
+            st.download_button(label, data=(BASELINE_DIR / source).read_bytes(),
+                               file_name=filename, mime="text/tab-separated-values")
+
     use_example = st.toggle(
         "Load example data",
         key="use_example_toggle",
         help=(
-            "Populate the metadata table with two example MAGs and automatically load their "
-            "FASTA files — lets you test the full submission workflow without your own data."
+            "Load six public ENA MAG records. After metadata validation, the app "
+            "loads their matching assembly FASTA files."
         ),
     )
 
-    if use_example and not st.session_state.get("_example_active"):
-        example_df = load_tsv_into_schema(
-            EXAMPLES_DIR / "metadata.tsv", field_defs
-        )
+    required = [name for name, field in field_defs.items() if field["mandatory"]]
+    if use_example and st.session_state.get("_example_active") != BASELINE_DIR.name:
+        example_path = BASELINE_DIR / "metadata.tsv"
+        example_df = read_metadata_tsv(example_path, field_defs).loc[:, [*required, "host"]]
         _reset_provenance(action="example_workflow_loaded", source="bundled example")
         _record_metadata_changes(
             initialize_empty_dataframe(field_defs),
             example_df,
             action="metadata_imported",
-            source="examples/metadata.tsv",
+            source=example_path.relative_to(_PROJECT_DIR).as_posix(),
             method="TSV schema import",
             details={
-                "sha256": sha256_path(EXAMPLES_DIR / "metadata.tsv"),
+                "sha256": sha256_path(example_path),
                 "rows": len(example_df),
             },
         )
         st.session_state.metadata_df = example_df
         st.session_state.pop("validated_df", None)
-        st.session_state.pop("tsv_filename", None)
+        st.session_state.pop("metadata_upload_id", None)
         st.session_state.pop("_example_fasta_map", None)
         _clear_environment_resolver_state(clear_history=True)
         st.session_state.editor_key += 1
-        st.session_state._example_active = True
+        st.session_state._example_active = BASELINE_DIR.name
         st.rerun()
     elif not use_example and st.session_state.get("_example_active"):
         _reset_provenance(action="workflow_reset", source="example toggle")
@@ -1591,28 +1611,37 @@ def runUI():
         uploaded_tsv = st.file_uploader(
             "Upload metadata TSV (optional)",
             type=["tsv"],
-            help="Upload an existing TSV to pre-fill the table. You can continue editing it below.",
+            help="Additional TSV columns, such as host, appear after the checklist fields. "
+                 "You can edit them before submitting them as ENA sample attributes.",
             disabled=use_example,
         )
 
     with col_template:
-        template_df = initialize_empty_dataframe(field_defs)
-        tsv_bytes = template_df.to_csv(sep="\t", index=False).encode()
+        headers = [*(f"{name} *" for name in required), "host"]
+        tsv_bytes = pd.DataFrame(columns=headers).to_csv(sep="\t", index=False).encode()
         st.download_button(
             "Download template",
             data=tsv_bytes,
             file_name="metadata_template.tsv",
             mime="text/tab-separated-values",
             width="stretch",
-            help="Download an empty TSV template with the required columns."
+            help="Download the required submission fields and the optional host column."
         )
+    st.caption(
+        "An asterisk (`*`) in a template header marks a required field. "
+        "Fill in these fields for every MAG. You can leave the asterisks in place "
+        "when you upload the TSV or use the CLI. MAG2ENA removes them on import."
+    )
 
-    # Only reload from TSV when a new file is uploaded (different filename),
-    # so that subsequent user edits to the table are not overwritten on re-render.
+    # Import each upload once, including replacements with the same filename.
     if not use_example and uploaded_tsv:
-        if st.session_state.get("tsv_filename") != uploaded_tsv.name:
+        if st.session_state.get("metadata_upload_id") != uploaded_tsv.file_id:
             before_import = st.session_state.metadata_df.copy()
-            imported_df = load_tsv_into_schema(uploaded_tsv, field_defs)
+            try:
+                imported_df = load_tsv_into_schema(uploaded_tsv, field_defs)
+            except ValueError as exc:
+                st.error(f"Could not load metadata TSV. {exc}")
+                st.stop()
             file_bytes = uploaded_tsv.getvalue()
             _append_provenance(
                 [
@@ -1642,23 +1671,33 @@ def runUI():
                 details={"sha256": sha256_bytes(file_bytes)},
             )
             st.session_state.metadata_df = imported_df
-            st.session_state.tsv_filename = uploaded_tsv.name
+            st.session_state.metadata_upload_id = uploaded_tsv.file_id
             st.session_state.pop("validated_df", None)
             _clear_environment_resolver_state(clear_history=True)
             st.session_state.editor_key += 1
 
+    metadata_grid = st.container(key="metadata_grid", border=True, gap="small")
+    toolbar = metadata_grid.container(horizontal=True, vertical_alignment="center")
+    add_column_menu = toolbar.popover("Add column", icon=":material/add_column_right:")
     row_count = len(st.session_state.metadata_df)
-    st.caption(
+    toolbar.caption(
         f"{row_count} row{'s' if row_count != 1 else ''} · "
         "Columns marked with * are mandatory · "
-        "Hover column headers for field descriptions"
+        "Hover column headers for field descriptions",
+        width="stretch",
     )
 
     previous_metadata_df = st.session_state.metadata_df.copy()
-    edited_df = st.data_editor(
+    column_config = build_column_config(field_defs)
+    for name in previous_metadata_df.columns:
+        if name not in column_config:
+            column_config[name] = st.column_config.TextColumn(
+                label=name, help="Nonblank values are submitted as ENA sample attributes."
+            )
+    edited_df = metadata_grid.data_editor(
         st.session_state.metadata_df,
         num_rows="dynamic",
-        column_config=build_column_config(field_defs),
+        column_config=column_config,
         hide_index=True,
         width="stretch",
         key=f"metadata_editor_{st.session_state.editor_key}",
@@ -1677,6 +1716,37 @@ def runUI():
         st.session_state.pop("validated_df", None)
         _clear_environment_resolver_state(clear_history=True)
     st.session_state.metadata_df = edited_df
+
+    with add_column_menu:
+        with st.form("add_metadata_column"):
+            name = st.text_input(
+                "Column name", placeholder="e.g. host",
+                key=f"new_column_name_{st.session_state.editor_key}",
+                help="This name will be the attribute tag in ENA.",
+            ).strip()
+            add_column = st.form_submit_button("Add to table")
+        if add_column:
+            if not name or not name.isprintable():
+                st.error("Enter a column name using printable characters.")
+            elif name.casefold() in {"_index", "ena-checklist"}:
+                st.error("This name is reserved. Choose another column name.")
+            elif unmark_required_header(name, field_defs).casefold() in {
+                col.strip().casefold() for col in edited_df.columns
+            }:
+                st.error("A column with this name already exists.")
+            else:
+                updated = edited_df.copy()
+                updated[name] = pd.Series(pd.NA, index=updated.index, dtype="string")
+                st.session_state.metadata_df = updated
+                _append_provenance([make_event(
+                    stage="metadata", action="column_added", entity_type="metadata_column",
+                    field=name, source="metadata table", method="Streamlit data editor",
+                    method_version=MAG2ENA_VERSION, decision="user added",
+                )])
+                st.session_state.pop("validated_df", None)
+                _clear_environment_resolver_state(clear_history=True)
+                st.session_state.editor_key += 1
+                st.rerun()
 
     render_geographic_overview(
         st.session_state.metadata_df,
@@ -1899,7 +1969,8 @@ def runUI():
                 "scientific name and NCBI taxon ID."
             )
             st.info(
-                "**MAG taxonomy policy:** each `tax_id` must resolve to exactly species "
+                "The organism must match the ENA scientific name or a recognized synonym "
+                "for its tax ID. Each `tax_id` must resolve to exactly species "
                 "rank. Genus or higher-rank assignments, subspecies/strain records, and "
                 "metagenome taxonomies are blocked before submission. If your assignment "
                 "is below species rank, use its species-level parent taxon."
@@ -1927,44 +1998,13 @@ def runUI():
                     width="stretch",
                     help=(
                         "For every row with `organism` filled but `tax_id` empty, "
-                        "query the ENA taxonomy API and fill the best match."
+                        "fill the ID only for a unique species-level ENA name or synonym."
                     ),
                 ):
-                    df_mod = st.session_state.metadata_df.copy()
-                    resolved, unresolved = 0, []
-                    tax_resolution_by_index = {}
                     with st.spinner("Resolving tax IDs…"):
-                        for idx, row in df_mod.iterrows():
-                            org = str(row.get("organism", "")).strip()
-                            tid = str(row.get("tax_id", "")).strip()
-                            if org and tid in ("", "<NA>", "None", "nan"):
-                                hits = _ena_taxonomy_search(org)
-                                if hits:
-                                    exact = next(
-                                        (
-                                            h for h in hits
-                                            if h.get("scientificName", "").lower() == org.lower()
-                                        ),
-                                        hits[0],
-                                    )
-                                    df_mod.at[idx, "tax_id"] = str(exact["taxId"])
-                                    tax_resolution_by_index[str(idx)] = {
-                                        "query": org,
-                                        "selected_scientific_name": exact.get(
-                                            "scientificName", ""
-                                        ),
-                                        "selected_tax_id": exact.get("taxId", ""),
-                                        "rank": exact.get("rank", ""),
-                                        "match": (
-                                            "exact scientific name"
-                                            if exact.get("scientificName", "").lower()
-                                            == org.lower()
-                                            else "first suggested candidate"
-                                        ),
-                                    }
-                                    resolved += 1
-                                else:
-                                    unresolved.append(org)
+                        df_mod, tax_resolution_by_index, unresolved = fill_missing_tax_ids(
+                            st.session_state.metadata_df
+                        )
                     tax_events = _record_metadata_changes(
                         st.session_state.metadata_df,
                         df_mod,
@@ -1981,15 +2021,15 @@ def runUI():
                     st.session_state.pop("validated_df", None)
                     _clear_environment_resolver_state(clear_history=True)
                     st.session_state.editor_key += 1
-                    if resolved:
-                        st.toast(f"Resolved {resolved} tax ID(s).", icon="✅")
-                    if unresolved:
-                        st.warning(
-                            f"Could not resolve {len(unresolved)} organism(s): "
-                            + ", ".join(unresolved[:5])
-                            + ("…" if len(unresolved) > 5 else "")
-                        )
+                    st.session_state.tax_batch_result = (len(tax_resolution_by_index), unresolved)
                     st.rerun()
+
+            if "tax_batch_result" in st.session_state:
+                resolved, unresolved = st.session_state.pop("tax_batch_result")
+                st.toast(f"Filled {resolved} tax ID(s).")
+                if unresolved:
+                    st.warning("Use Search taxonomy to review unresolved names: "
+                               + ", ".join(dict.fromkeys(unresolved)))
 
             results = st.session_state.get("tax_results")
             if results is not None:
@@ -2724,7 +2764,7 @@ def runUI():
         if st.button("Reset table", width="stretch", help="Clear all rows and start over."):
             _reset_provenance(action="workflow_reset", source="Reset table button")
             st.session_state.metadata_df = initialize_empty_dataframe(field_defs)
-            st.session_state.pop("tsv_filename", None)
+            st.session_state.pop("metadata_upload_id", None)
             st.session_state.pop("validated_df", None)
             st.session_state.pop("_fasta_ready", None)
             _clear_environment_resolver_state(clear_history=True)
@@ -2799,20 +2839,26 @@ def runUI():
 
     fasta_map = {}
 
-    if use_example:
+    expected_names = set(st.session_state.validated_df["sample_name"].dropna())
+    example_files = (
+        {p.name.removesuffix(".fasta.gz"): p for p in (BASELINE_DIR / "fasta").glob("*.fasta.gz")}
+        if use_example else {}
+    )
+    use_example_fastas = use_example and expected_names.issubset(example_files)
+    if use_example_fastas:
         st.caption(
             f"Example FASTA files are loaded automatically — "
             f"no upload needed when using example data."
         )
 
         # Build temp copies of example FASTAs so the originals are never deleted by the worker.
-        if "_example_fasta_map" not in st.session_state or not all(
-            Path(p).exists() for p in st.session_state._example_fasta_map.values()
+        cached_files = st.session_state.get("_example_fasta_map", {})
+        if not expected_names.issubset(cached_files) or not all(
+            Path(cached_files[name]).exists() for name in expected_names
         ):
-            fasta_dir = EXAMPLES_DIR / "fasta"
             tmp_map = {}
-            for fp in sorted(fasta_dir.glob("*.fasta.gz")):
-                sample_name = fp.name.removesuffix(".fasta.gz")
+            for sample_name in sorted(expected_names):
+                fp = example_files[sample_name]
                 tmp = tempfile.NamedTemporaryFile(suffix=".fasta.gz", delete=False)
                 tmp.write(fp.read_bytes())
                 tmp.flush()
@@ -2820,7 +2866,7 @@ def runUI():
                 tmp_map[sample_name] = str(Path(tmp.name).resolve())
             st.session_state._example_fasta_map = tmp_map
 
-        fasta_map = {k: Path(v) for k, v in st.session_state._example_fasta_map.items()}
+        fasta_map = {name: Path(st.session_state._example_fasta_map[name]) for name in sorted(expected_names)}
         names = ", ".join(f"`{k}.fasta.gz`" for k in sorted(fasta_map))
         st.success(f"Example FASTA files loaded: {names}")
 
@@ -2881,7 +2927,7 @@ def runUI():
 
     _record_fasta_inputs(
         fasta_map,
-        source="bundled example" if use_example else "browser upload",
+        source="bundled example" if use_example_fastas else "browser upload",
     )
 
     with st.spinner("Validating FASTA headers…"):
@@ -3220,7 +3266,7 @@ def runUI():
         if encryption_password:
             fn_kwargs["encryption_password"] = encryption_password
 
-        job_id = enqueue_task(submission_task, fn_kwargs)
+        job_id = enqueue_task(submission_task, fn_kwargs, job_timeout="10h")
 
         _step_placeholder.markdown(_step_progress_html(4), unsafe_allow_html=True)
 

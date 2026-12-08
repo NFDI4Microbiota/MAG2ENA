@@ -64,8 +64,8 @@ def send_job_email(email, job_id, status):
         subject = f"[MAG2ENA] Job has finished"
         body = f"""Dear user,\n\nYour job has completed successfully.\nJob ID: {job_id}\n\nConsult the output in the Jobs module using your Job ID and, if encrypted, your results password."""
     elif status == "failed":
-        subject = f"[MAG2ENA] Job has finished"
-        body = f"""Dear user,\n\nYour job has failed.\n\nTry submitting again later."""
+        subject = "[MAG2ENA] Job failed"
+        body = f"""Dear user,\n\nYour job did not complete successfully.\nJob ID: {job_id}\n\nOpen Jobs to review the results before retrying."""
 
     response =  requests.post(
                 "https://api.mailgun.net/v3/bioauto.inteligentehub.com.br/messages",
@@ -113,7 +113,7 @@ def _on_failure(job, connection, *args, **kwargs):
     if email:
         send_job_email(email, job.id, "failed")
 
-def enqueue_task(fn, fn_kwargs=None):
+def enqueue_task(fn, fn_kwargs=None, *, job_timeout="2h"):
     """
     Enqueue fn with fn_kwargs (dict). Always attach callbacks and
     always store a pending task entry in the DB.
@@ -133,7 +133,7 @@ def enqueue_task(fn, fn_kwargs=None):
     }
 
     # create the job
-    job = q.enqueue(fn, kwargs=fn_kwargs, **enqueue_kwargs, job_timeout=7200)
+    job = q.enqueue(fn, kwargs=fn_kwargs, **enqueue_kwargs, job_timeout=job_timeout)
 
     try:
         email = job.kwargs.get("email")

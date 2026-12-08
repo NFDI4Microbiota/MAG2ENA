@@ -13,6 +13,34 @@ from .ena_metadata import attrs_to_mag_metadata, fetch_ena_sample_metadata
 _EMPTY = {"", "<na>", "none", "nan"}
 
 
+def unmark_required_header(name: str, field_defs: dict) -> str:
+    if name.rstrip().endswith("*"):
+        field = name.rstrip()[:-1].rstrip()
+        if field_defs.get(field, {}).get("mandatory"):
+            return field
+    return name
+
+
+def read_metadata_tsv(path_or_buffer, field_defs: dict) -> pd.DataFrame:
+    """Read metadata as text and remove template markers from required headers."""
+    # Read the header as data so duplicate names are caught before pandas renames them.
+    table = pd.read_csv(
+        path_or_buffer, sep="\t", header=None, dtype="string", keep_default_na=False,
+        na_values=[""], encoding="utf-8-sig",
+    )
+    headers = []
+    seen = set()
+    for name in table.iloc[0]:
+        if pd.isna(name) or not name.strip():
+            raise ValueError("Give every metadata TSV column a name.")
+        name = unmark_required_header(name, field_defs)
+        if name in seen:
+            raise ValueError(f"Duplicate metadata column: {name}")
+        seen.add(name)
+        headers.append(name)
+    return table.iloc[1:].set_axis(headers, axis="columns").reset_index(drop=True)
+
+
 def is_empty(value: object) -> bool:
     """Return whether a metadata cell has no curator-supplied value."""
     return pd.isna(value) or str(value).strip().lower() in _EMPTY

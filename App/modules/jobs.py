@@ -100,11 +100,11 @@ def _failure_message(content):
     return final_line or "The background worker encountered an unexpected error."
 
 
-def _show_completed_job(job_id, db_info, output_dir=None):
+def _show_completed_job(job_id, db_info, output_dir=None, *, failed=False):
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.metric("Status", "Success")
+        st.metric("Status", "Failed" if failed else "Success")
 
     with col2:
         st.metric("Completed", _format_ts(db_info["end_time"] if db_info else None))
@@ -144,6 +144,9 @@ def _show_completed_job(job_id, db_info, output_dir=None):
             st.metric("Metadata cells changed", result.get("changed_cells", 0))
         else:
             st.metric("Errors", result.get("errors", 0))
+
+    if failed and "expected" in result:
+        st.error(f"ENA confirmed {result['submitted']} of {result['expected']} assemblies. Review the logs before retrying.")
 
     if not log_dir.exists():
         st.warning("Log directory not found.")
@@ -367,6 +370,10 @@ def _show_job(job_id, password=None, unlock_requested=False):
             _show_completed_job(job_id, db_info)
 
     elif db_status == "failure" or status == JobStatus.FAILED:
+        job_dir = Path(output_dir) if output_dir else stored_job_dir
+        if (job_dir / "result.json").is_file():
+            _show_completed_job(job_id, db_info, output_dir=job_dir, failed=True)
+            return
         col1, col2, col3 = st.columns(3)
         with col1:
             st.metric("Status", "Failed")

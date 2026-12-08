@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from urllib.parse import quote
 
+import pandas as pd
 import requests
+
+from .taxonomy_resolution import Unresolved, names, norm, validate_node, validate_submission_taxonomy_records
 
 
 def search_ena_taxonomy(
@@ -31,39 +34,71 @@ def search_ena_taxonomy(
         return []
 
 
+def _exact_name_records(query: str) -> list[dict]:
+    try:
+        response = requests.get(
+            "https://www.ebi.ac.uk/ena/taxonomy/rest/any-name/" + quote(query, safe=""),
+            timeout=8,
+        )
+        response.raise_for_status()
+        records = response.json()
+        return records if isinstance(records, list) else []
+    except requests.RequestException:
+        return []
+
+
 def resolve_species_taxon(
     organism: str,
     *,
-    searcher: Callable[[str], list[Mapping[str, object]]] = search_ena_taxonomy,
+    searcher: Callable[[str], list[Mapping[str, object]]] = _exact_name_records,
     fetcher: Callable[[str], Mapping[str, object]] | None = None,
 ) -> dict | None:
-    """Select the first exact/preferred suggestion that passes MAG taxonomy policy."""
-    if fetcher is None:
-        fetcher = fetch_ena_taxon
-    query = str(organism or "").strip()
-    suggestions = list(searcher(query))
-    suggestions.sort(
-        key=lambda item: (
-            str(item.get("scientificName", "")).casefold() != query.casefold(),
-        )
-    )
-    seen = set()
-    for suggestion in suggestions:
-        tax_id = str(suggestion.get("taxId", "") or "").strip()
-        if not tax_id or tax_id in seen:
+    """Return a unique, current species taxon for an exact ENA name or synonym."""
+    query = norm(organism)
+    if not query:
+        return None
+    candidates = set()
+    for node in searcher(organism.strip()):
+        if not isinstance(node, dict) or query not in names(node):
             continue
-        seen.add(tax_id)
-        record = dict(fetcher(tax_id))
-        if mag_taxon_validation_error(tax_id, record) is None:
-            return {
-                "tax_id": tax_id,
-                "scientific_name": str(
-                    record.get("scientificName")
-                    or suggestion.get("scientificName")
-                    or query
-                ).strip(),
-            }
-    return None
+        tax_id = str(node.get("taxId", ""))
+        try:
+            validate_node(node, "")
+        except Unresolved:
+            continue
+        candidates.add(tax_id)
+    if len(candidates) != 1:
+        return None
+    tax_id = candidates.pop()
+    row = {"organism": organism, "tax_id": tax_id}
+    record = (fetcher or fetch_ena_taxon)(tax_id)
+    if validate_submission_taxonomy_records([row], fetcher=lambda _: record):
+        return None
+    return {"tax_id": tax_id, "scientific_name": record["scientificName"]}
+
+
+def fill_missing_tax_ids(frame: pd.DataFrame):
+    """Fill verified IDs only and retain the evidence for each edited row."""
+    updated = frame.copy()
+    evidence, unresolved, matches = {}, [], {}
+    for index, row in frame[["organism", "tax_id"]].fillna("").iterrows():
+        organism = str(row["organism"]).strip()
+        if not organism or str(row["tax_id"]).strip():
+            continue
+        key = norm(organism)
+        if key not in matches:
+            matches[key] = resolve_species_taxon(organism)
+        match = matches[key]
+        if match is None:
+            unresolved.append(organism)
+            continue
+        updated.at[index, "tax_id"] = match["tax_id"]
+        evidence[str(index)] = {
+            "query": organism, "selected_scientific_name": match["scientific_name"],
+            "selected_tax_id": match["tax_id"], "rank": "species",
+            "match": "exact scientific name" if key == norm(match["scientific_name"]) else "ENA synonym",
+        }
+    return updated, evidence, unresolved
 
 
 def fetch_ena_taxon(

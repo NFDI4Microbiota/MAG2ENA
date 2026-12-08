@@ -75,7 +75,7 @@ def usage_guide():
     st.markdown("### Guided submission workflow")
     st.markdown(
         f"""
-        1. **Load metadata.** Try the bundled two-MAG example, download the ERC000047-shaped template, or upload an existing TSV.
+        1. **Load metadata.** Try the six-MAG ENA baseline, download the ERC000047-shaped template, or upload an existing TSV.
         2. **Reuse parent evidence.** ENA autofill retrieves collection date, coordinates, country, isolation source, metagenomic source, and environmental context without overwriting populated cells.
         3. **Connect bioinformatics outputs.** Import CheckM/CheckM2 quality reports and GTDB-Tk summaries instead of copying results manually.
         4. **Resolve identifiers.** Search ENA taxonomy and review field-aware ENVO proposals for the three environmental context fields.
@@ -111,7 +111,7 @@ def usage_guide():
         | **ENA parent autofill** | Reads the parent sample XML; if unavailable, keeps only values that agree across exactly linked assembly records | Existing cells are preserved and conflicting fallback values are omitted |
         | **Quality import** | Maps CheckM/CheckM2 completeness, contamination, and software fields by MAG name | The table remains editable before validation |
         | **GTDB-Tk import** | Extracts the lowest available taxonomic assignment | ENA/NCBI taxon selection is separately checked |
-        | **Taxonomy resolver** | Suggests ENA taxonomy records and fills selected IDs | Preflight accepts only species-rank, non-metagenome taxa |
+        | **Taxonomy resolver** | Fills missing IDs for unique, verified species names or synonyms. Other names can be searched manually. | Preflight checks that the organism matches the ID and that ENA accepts the species taxon for a MAG. |
         | **Environmental resolver** | Groups shared evidence, searches field-appropriate ontology space, ranks candidates, and explains confidence | No proposal changes metadata until the curator approves it |
         """
     )

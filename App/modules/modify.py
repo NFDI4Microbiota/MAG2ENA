@@ -47,6 +47,7 @@ from utils.environment_resolver import (
     proposals_to_review_dataframe,
     resolve_environment_batch,
 )
+from utils.taxonomy import fill_missing_tax_ids
 from utils.geography import render_geographic_overview
 from utils.provenance import (
     dataframe_change_events,
@@ -807,30 +808,8 @@ def _render_taxonomy_assistance() -> None:
             width="stretch",
         ):
             current = st.session_state.modify_metadata_df
-            updated = current.copy()
-            evidence = {}
-            unresolved = []
             with st.spinner("Resolving organism names through ENA taxonomy…"):
-                for index, row in updated.iterrows():
-                    organism = str(row.get("organism", "") or "").strip()
-                    tax_id = str(row.get("tax_id", "") or "").strip()
-                    if not organism or tax_id not in {"", "<NA>", "None", "nan"}:
-                        continue
-                    hits = _ena_taxonomy_search(organism)
-                    if not hits:
-                        unresolved.append(organism)
-                        continue
-                    chosen = next(
-                        (
-                            hit
-                            for hit in hits
-                            if str(hit.get("scientificName", "")).casefold()
-                            == organism.casefold()
-                        ),
-                        hits[0],
-                    )
-                    updated.at[index, "tax_id"] = str(chosen.get("taxId", ""))
-                    evidence[str(index)] = chosen
+                updated, evidence, unresolved = fill_missing_tax_ids(current)
             _store_assisted_update(
                 current,
                 updated,
@@ -839,9 +818,13 @@ def _render_taxonomy_assistance() -> None:
                 method="batch taxonomy suggestion",
                 details={"resolved_candidates": evidence, "unresolved": unresolved},
             )
-            if unresolved:
-                st.warning("Unresolved: " + ", ".join(sorted(set(unresolved))[:8]))
+            st.session_state.modify_taxonomy_unresolved = unresolved
             st.rerun()
+
+    unresolved = st.session_state.pop("modify_taxonomy_unresolved", [])
+    if unresolved:
+        st.warning("Use Search taxonomy to review unresolved names: "
+                   + ", ".join(dict.fromkeys(unresolved)))
 
     results = st.session_state.get("modify_taxonomy_results")
     if results is not None:

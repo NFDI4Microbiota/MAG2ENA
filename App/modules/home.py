@@ -107,7 +107,7 @@ def runUI():
         st.markdown("#### How it works")
         st.markdown(
             """
-            1. Load the two-MAG example, download the template, or upload an existing metadata TSV.
+            1. Load the six-MAG ENA example, download the template, or upload an existing metadata TSV.
             2. Retrieve reusable collection, location, source, and environmental metadata from each parent ENA sample.
             3. Import CheckM/CheckM2 quality estimates and GTDB-Tk classifications, then resolve species-level NCBI taxonomy IDs.
             4. Review grouped, field-specific environmental ontology proposals and apply only the terms you approve.
@@ -158,7 +158,7 @@ def runUI():
 
     st.markdown("## Start a submission")
     st.caption(
-        "Try the bundled two-MAG example for a complete, previously test-validated walkthrough, "
+        "Try the six-MAG ENA baseline with its matching assemblies, "
         "or begin with your own metadata and assemblies."
     )
 

@@ -15,7 +15,6 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-import time
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -24,6 +23,7 @@ import polars as pl
 import requests
 from tqdm import tqdm
 
+from App.utils.submission_receipt import assembly_submitted, poll_receipt as _poll_receipt, sample_accessions
 from App.utils.assembly import (
     WEBIN_CLI_VERSION,
     WEBIN_JAR,
@@ -39,6 +39,7 @@ from App.utils.environment_resolver import (
     resolve_environment_batch,
 )
 from App.utils.metadata_assistance import (
+    read_metadata_tsv,
     autofill_parent_metadata,
     merge_empty_cells,
     parse_checkm_file,
@@ -119,6 +120,7 @@ def load_fields_from_xml(xml_path: str | Path) -> dict:
             "enum": choices,
             "mandatory": mandatory,
         }
+    fields["assembly software"]["mandatory"] = True
     fields["genome coverage"] = {
         "label": "genome coverage",
         "description": "Estimated sequencing depth",
@@ -562,19 +564,6 @@ def secure_java_argfile(arguments: list[object]):
         path.unlink(missing_ok=True)
 
 
-def _poll_receipt(poll_url: str, auth: tuple[str, str], timeout: int = 900) -> str:
-    deadline = time.monotonic() + timeout
-    while True:
-        response = requests.get(poll_url, auth=auth, timeout=30)
-        if response.status_code == 200:
-            return response.text
-        if response.status_code != 202:
-            response.raise_for_status()
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Timed out waiting for the ENA metadata receipt.")
-        time.sleep(5)
-
-
 def _add_sample_attribute(parent: ET.Element, tag: str, value: object, units=None):
     attribute = ET.SubElement(parent, "SAMPLE_ATTRIBUTE")
     ET.SubElement(attribute, "TAG").text = str(tag)
@@ -730,26 +719,12 @@ def build_and_submit(
             (output / receipt_name).write_text(receipt_text, encoding="utf-8")
             receipt = ET.fromstring(receipt_text)
             batch_aliases = {row["sample_name"] for row in rows}
-            alias_to_accession = {
-                sample.get("alias"): sample.get("accession")
-                for sample in receipt.findall(".//SAMPLE")
-                if sample.get("alias") in batch_aliases and sample.get("accession")
-            }
-            existing = re.compile(r'alias: "(.+?)".*accession: "(.+?)"')
-            receipt_errors = receipt.findall(".//ERROR")
-            for error in receipt_errors:
-                message = error.text or "Unknown ENA metadata error"
-                match = existing.search(message)
-                if match and match.group(1) in batch_aliases:
-                    alias_to_accession[match.group(1)] = match.group(2)
-                else:
-                    metadata_errors += 1
-                    with error_log.open("a", encoding="utf-8") as handle:
-                        handle.write(f"METADATA ERROR: {message}\n")
-            if receipt.get("success", "").lower() in {"false", "0"} and not receipt_errors:
-                metadata_errors += 1
+            alias_to_accession, receipt_errors = sample_accessions(receipt, batch_aliases)
+            metadata_errors += len(receipt_errors)
+            if receipt_errors:
                 with error_log.open("a", encoding="utf-8") as handle:
-                    handle.write("METADATA ERROR: ENA marked the receipt unsuccessful without an error message.\n")
+                    for message in receipt_errors:
+                        handle.write(f"METADATA ERROR: {message}\n")
             if not project_accession:
                 project = receipt.find(".//PROJECT")
                 project_accession = project.get("accession") if project is not None else None
@@ -834,7 +809,7 @@ def build_and_submit(
                     combined = combined.replace(auth[0], "[REDACTED]").replace(
                         auth[1], "[REDACTED]"
                     )
-                    successful = result.returncode == 0 and "successfully" in combined.lower()
+                    successful = assembly_submitted(result)
                     destination = success_log if successful else error_log
                     with destination.open("a", encoding="utf-8") as handle:
                         handle.write(f"SAMPLE : {alias}\n{combined}\n\n")
@@ -1033,7 +1008,8 @@ def main(argv: list[str] | None = None) -> int:
         _validate_taxonomy_arguments(args)
         if not args.metadata.is_file():
             raise ValueError(f"Metadata file not found: {args.metadata}")
-        frame = pl.read_csv(args.metadata, separator="\t", infer_schema_length=0)
+        field_defs = load_fields_from_xml(CHECKLIST_XML)
+        frame = pl.from_pandas(read_metadata_tsv(args.metadata, field_defs))
         frame, preparation = prepare_metadata(frame, args)
         taxonomy_summary = preparation.get("taxonomy")
         if taxonomy_summary and taxonomy_summary["unresolved"]:
@@ -1051,7 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--fasta-dir is required for submission and must exist.")
         _validate_study_arguments(args)
         release_date = _validate_release_date(args.release_date)
-        validate_dataframe(frame, load_fields_from_xml(CHECKLIST_XML))
+        validate_dataframe(frame, field_defs)
 
         fasta_map = collect_fastas(args.fasta_dir)
         expected = {str(value) for value in frame["sample_name"]}
