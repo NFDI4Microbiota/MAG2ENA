@@ -321,15 +321,7 @@ java -jar "$webin_jar" -version
 
 These checks report the installed versions without submitting data. Downloading a different Webin-CLI JAR does not automatically switch MAG2ENA to it: the `WEBIN_JAR` path in `mag2ena.py` must refer to the intended file, so if you download a new version the call needs to be updated there.
 
-Run the automated checks from the repository directory:
-
-```bash
-uv run --locked python -m unittest discover -s tests -v
-```
-
-The tests use mocked service responses and do not submit data to ENA. For the
-plain `python` commands below, first activate the environment with
-`source .venv/bin/activate`, or prefix each command with `uv run --locked`.
+For the commands below, activate the environment with `source .venv/bin/activate` or prefix each command with `uv run --locked`.
 
 ## Usage
 
@@ -338,16 +330,16 @@ python mag2ena.py --version
 
 # Submit with a new study
 python mag2ena.py \
-  --metadata examples/metadata.tsv \
-  --fasta-dir examples/fasta \
+  --metadata examples/ena_baseline/metadata.tsv \
+  --fasta-dir examples/ena_baseline/fasta \
   --study-name 'My MAG study' \
   --study-title 'Descriptive title longer than 20 characters' \
   --study-description 'Study description longer than 20 characters'
 
 # Submit to an existing study
 python mag2ena.py \
-  --metadata examples/metadata.tsv \
-  --fasta-dir examples/fasta \
+  --metadata examples/ena_baseline/metadata.tsv \
+  --fasta-dir examples/ena_baseline/fasta \
   --study-accession PRJEBXXXX
 
 # Submit to production (default is test)

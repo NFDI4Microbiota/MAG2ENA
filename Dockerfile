@@ -21,7 +21,6 @@ COPY pyproject.toml uv.lock ./
 # Install into the image's system Python — scripts land in /usr/local/bin with stable shebangs
 RUN uv pip install --system --no-cache-dir \
     "cryptography>=46.0.3" \
-    "ipykernel>=7.1.0" \
     "pandas>=2.3.2" \
     "polars>=1.33.1" \
     "pydeck>=0.9.1" \

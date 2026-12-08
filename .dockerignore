@@ -1,1 +1,10 @@
 **/.streamlit/secrets.toml
+.git
+.venv
+**/__pycache__
+*.pyc
+App/jobs
+App/task-results/*.db*
+mag2ena_prepared_metadata.tsv
+mag2ena_cli_results_*
+taxonomy_lookup_cache.sqlite*

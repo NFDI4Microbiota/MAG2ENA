@@ -1553,15 +1553,6 @@ def runUI():
     # ── Step 1: Metadata ──────────────────────────────────────────────────────
     st.subheader("Step 1 — Metadata")
 
-    with st.expander("Download ENA test tables"):
-        st.caption("The baseline uses archived taxonomy. The practice TSV contains one missing tax ID and one mismatched ID.")
-        for label, source, filename in [
-            ("Download baseline TSV", "metadata.tsv", "ena-mag-baseline.tsv"),
-            ("Download taxonomy practice TSV", "taxonomy-practice.tsv", "ena-mag-taxonomy-practice.tsv"),
-        ]:
-            st.download_button(label, data=(BASELINE_DIR / source).read_bytes(),
-                               file_name=filename, mime="text/tab-separated-values")
-
     use_example = st.toggle(
         "Load example data",
         key="use_example_toggle",
@@ -1626,6 +1617,13 @@ def runUI():
             mime="text/tab-separated-values",
             width="stretch",
             help="Download the required submission fields and the optional host column."
+        )
+        st.download_button(
+            "Download baseline TSV",
+            data=(BASELINE_DIR / "metadata.tsv").read_bytes(),
+            file_name="ena-mag-baseline.tsv",
+            mime="text/tab-separated-values",
+            width="stretch",
         )
     st.caption(
         "An asterisk (`*`) in a template header marks a required field. "
