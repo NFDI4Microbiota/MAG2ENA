@@ -163,8 +163,8 @@ Project summary, authors, acknowledgements, data availability, and contact detai
 
 ### Step 1 — Metadata
 
-Enter metadata manually in the editable table, upload a TSV, or download the
-provided template. Before FASTA upload, MAG2ENA reports checklist problems by row
+Enter metadata directly in the table, upload an existing TSV, or fill in the
+downloadable template and upload it with the required-field asterisks in place. Before FASTA upload, MAG2ENA reports checklist problems by row
 and field.
 
 **Metadata assistance tools:**
